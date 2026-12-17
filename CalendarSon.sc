@@ -54,14 +54,15 @@ CalendarSon { // : Object is implied
 		firstJan = days[0][6].postln;//New Year's Day in raw seconds
 		postln("Everydays size: " + days.size);
 		daysSeq = Pseq(days);
-		daysBind = Pbind(
-			\instrument, \daySon,
+		daysBind = Pmono(\daySon,
+			//\instrument, \daySon,
 			\in, sunBus,
-			\amp, 0.2,
 			\timeScale, Pfunc({ thisThread.clock.beatDur }),
-			\dur, this.toSecs(\day),
+			\envGate, 1, //Pseq([1], inf),
+			\amp, 0.1,
 			keys, daysSeq
 		);
+		postln("daysBind made");
 		^[firstJan, daysBind];
 	}
 
@@ -77,10 +78,11 @@ CalendarSon { // : Object is implied
 		samplesSeq = Pseq([restToFirstSample] ++ samples);
 		samples[0].postln;
 
-		^samplesBind = Pbind(
-			\instrument, \sampleSon,
-			\sampleLength, 60, //each sample is a wav 60 seconds long
+		^samplesBind = Pmono(\sampleSon,
+			//\instrument, \sampleSon,
 			\timeScale, Pfunc({ thisThread.clock.beatDur }),
+			\envGate, 1,
+			\amp, 0.3,
 			keys, samplesSeq;
 		);
 	}
@@ -93,12 +95,13 @@ CalendarSon { // : Object is implied
 		secsToFirstSunrise = sunrises[0][1] - firstJan;
 		restToFirstSunrise = ["None", 0, 0, 0, Rest(secsToFirstSunrise)]; // rest will map to the \dur key
 		sunrisesSeq = Pseq([restToFirstSunrise] ++ sunrises);
-		^sunrisesBind = Pbind(
-			\instrument, \sunSon,
+		^sunrisesBind = Pmono(\sunSon,
+			//\instrument, \sunSon,
 			\addAction, \addToHead,
 			\out, sunBus,
-			\amp, 0.6,
 			\timeScale, Pfunc({ thisThread.clock.beatDur }),
+			\envGate, 1,
+			\amp, 0.6,
 			keys, sunrisesSeq;
 		);
 	}
