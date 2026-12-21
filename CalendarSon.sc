@@ -1,18 +1,75 @@
 CalendarSon { // : Object is implied
-	classvar toSecsDict, <bufQueue, <samplePaths, currentSampleBuf;
+	classvar toSecsDict, dataDir, <bufQueueMax = 100;
+	var <year, firstJan, <bufQueue, <samplePaths, currentSampleBuf, <daysCSV, <sunrisesCSV, <samplesCSV,
+	sunBus, <daysBind, <samplesBind, <sunrisesBind, <pattern, <isFreed = false, clock;
 
 	*initClass {
         toSecsDict = Dictionary.newFrom([minute: 60, hour: 60*60, day: 24*60*60, week:7*24*60*60, fortnight:14*24*60*60, year: 365*24*60*60]);
+		dataDir = "/home/brian/Data/Stationary Hydrophone Data Collected in the Upper Colorado River, Colorado, 2021-24/";
 
-		samplePaths = this.getSamplePaths("/home/brian/Data/Stationary Hydrophone Data Collected in the Upper Colorado River, Colorado, 2021-24/2022_CATA_01_US/2022_CATA_01_US_FILE_LIST.csv");
-		bufQueue = LinkedList.new;
     }
+
+	*new { |year|
+		^super.new.init(year);
+	}
+
 
 	*toSecs { |timeSpan| //One of the symbols \minute, \hour, \day, \week, \fortnight, \year
         ^toSecsDict[timeSpan];
 	}
 
-	*readDatetimes { |filepath|
+	init { |y|
+		year = y;
+		daysCSV = dataDir ++ "%_CATA_01_US_every_day.csv".format(year);
+		sunrisesCSV = dataDir ++ "McCoy_sunrise_sunset_%.csv".format(year);
+		samplesCSV = dataDir ++ "%_CATA_01_US.csv".format(year);
+		samplePaths = this.getSamplePaths(dataDir ++ "%_CATA_01_US/%_CATA_01_US_FILE_LIST.csv".format(year,year));
+		sunBus = Bus.audio(Server.default,1);
+		#firstJan, daysBind = this.makeDaysBind(daysCSV, sunBus);
+		samplesBind = this.makeSamplesBind(samplesCSV, firstJan);
+		sunrisesBind = this.makeSunrisesBind(sunrisesCSV, firstJan, sunBus);
+		pattern = Pfset(
+			{
+				"Pattern started at %\n".postf(thisThread.clock.beats);
+			},
+			Ppar([daysBind, samplesBind, sunrisesBind], repeats:10),
+			{
+				"Finished at %\n".postf(thisThread.clock.beats);
+				sunBus.free;
+		});
+		this.initQueue;
+	}
+
+	initQueue {
+		Routine.run {
+			//bufQueue = LinkedList.with(samplePaths.first);//dummy  for first rest
+			bufQueue = LinkedList.new;
+			CalendarSon.bufQueueMax.do {
+				bufQueue.add(Buffer.read(Server.default, samplePaths.popFirst));
+			};
+			Server.default.sync;
+			postln("Buffers loaded");
+		};
+	}
+
+	free {
+		if (isFreed, {
+			^this;
+		},{
+			bufQueue.do(_.free);
+			bufQueue = nil;
+			sunBus.free;
+			sunBus = nil;
+			isFreed = true;
+		});
+	}
+
+	play {
+		clock = TempoClock(CalendarSon.toSecs(\day));
+		pattern.play(clock);
+	}
+
+	readDatetimes { |filepath|
 		var datetimes = CSVFileReader.read(filepath,
 			skipEmptyLines:true, skipBlanks:true);
 		var col_names = datetimes.removeAt(0); //column headings.
@@ -31,7 +88,7 @@ CalendarSon { // : Object is implied
 		^[col_names, datetimes];
 	}
 
-	*readSunrises { |filepath|
+	readSunrises { |filepath|
 		var sunrises = CSVFileReader.read(filepath,
 			skipEmptyLines:true, skipBlanks:true);
 		var col_names = sunrises.removeAt(0); //column headings.
@@ -48,7 +105,7 @@ CalendarSon { // : Object is implied
 		^[col_names, sunrises];
 	}
 
-	*makeDaysBind { |filepath, sunBus|
+	makeDaysBind { |filepath, sunBus|
 		var keys, days, firstJan, daysSeq, daysBind;
 
 		#keys, days = this.readDatetimes(filepath);
@@ -68,33 +125,33 @@ CalendarSon { // : Object is implied
 		^[firstJan, daysBind];
 	}
 
-	*getBufForEvent { |event|
-		var prevBuf = currentSampleBuf;
-		postln("the Event:" + event);
-		if (this.samplePaths.size > 0, //there are still samples to load
-			{
-				// Load the NEXT file asynchronously so it's ready for the next beat
-				this.bufQueue.add(Buffer.read(Server.default,this.samplePaths.popFirst,
-					action:{|b| postln("Buffer loaded:" + b.path.basename)}));
-			},
-		);
-		postln("samplesPaths.size:" + this.samplePaths.size + "bufQueue.size:" + this.bufQueue.size);
+	manageBufQueue {
+				while {bufQueue.size < bufQueueMax && samplePaths.size > 0} {
+					// Load the NEXT file asynchronously so it's ready for the next beat
+				this.bufQueue.add(Buffer.read(Server.default, this.samplePaths.popFirst,
+				action:{|b| postln("Buffer loaded:" + b.path.basename)}));
+			postln("samplesPaths.size:" + this.samplePaths.size + "bufQueue.size:" + this.bufQueue.size);
+		};
+	}
+
+	getBufForEvent { |event|
+		var prevBuf;
+		prevBuf.free;
+		prevBuf = currentSampleBuf;
 
 		// Pop the CURRENT file (which was loaded on the previous step)
 		currentSampleBuf = this.bufQueue.popFirst;
 
 		// Free the previous buffer safely after it finishes playing
-		prevBuf.free;
 /*		thisThread.clock.sched(event[\dur] + 15, {
 			if (prevBuf != nil, { postln("Freeing buffer: " + prevBuf.path.basename)});
 			prevBuf.free;
 			// Optional: add a check or manage a 3-slot queue to avoid freeing early
 		});*/
-		postln("Just before return");
 		^currentSampleBuf; // Return the ready buffer to Pbind
 	}
 
-	*makeSamplesBind { |filepath, firstJan|
+	makeSamplesBind { |filepath, firstJan|
 		var keys, samples, samplesSeq, daysSeq, secsToFirstSample, restToFirstSample, samplesBind;
 		#keys, samples = this.readDatetimes(filepath);
 		keys.postln;
@@ -104,8 +161,8 @@ CalendarSon { // : Object is implied
 		restToFirstSample = [0,0,0,0,0,0,0, Rest(secsToFirstSample), 0, "None", "None", "None"]; // \dur key will map to the rest
 		postf("Samples[0] size: %. restToFirstSample size: %\n", samples[0].size, restToFirstSample.size);
 		restToFirstSample.postln;
-		samplesSeq = Pseq([restToFirstSample] ++ samples);
-		//samplesSeq = Pseq(samples);
+		//samplesSeq = Pseq([restToFirstSample] ++ samples);
+		samplesSeq = Pseq(samples);
 		samples[0].postln;
 
 		^samplesBind = Pmono(\sampleSon,
@@ -119,7 +176,7 @@ CalendarSon { // : Object is implied
 		);
 	}
 
-	*makeSunrisesBind {|filepath, firstJan, sunBus|
+	makeSunrisesBind {|filepath, firstJan, sunBus|
 		var keys, sunrises, secsToFirstSunrise, restToFirstSunrise, sunrisesSeq, sunrisesBind;
 		#keys, sunrises = this.readSunrises(filepath);
 		sunrises.postln;
@@ -138,13 +195,15 @@ CalendarSon { // : Object is implied
 		);
 	}
 
-	*getSamplePaths {|csvPath| //E.g "./2022_CATA_01_US/2022_CATA_01_US_FILE_LIST.csv"
+	getSamplePaths {|csvPath| //E.g "./2022_CATA_01_US/2022_CATA_01_US_FILE_LIST.csv"
 		var samplePaths = CSVFileReader.read(csvPath, skipEmptyLines:true, skipBlanks:true);
 		samplePaths.removeAt(0); //column heading.
 		samplePaths = samplePaths.collect({|row|
 			//postln("Row:" + row[11]);
 			csvPath.dirname.withTrailingSlash ++ row[0]; //Filepaths of sample audio file are in only column of CSV file
 		});
+		postln("this.class: " ++ this.class);
+		postln("csvPath: " ++ csvPath);
 		postln("SamplePaths size: " ++ samplePaths.size);
 		postln("SamplePath[0]: " ++ samplePaths[0]);
 		^LinkedList.newFrom(samplePaths);
