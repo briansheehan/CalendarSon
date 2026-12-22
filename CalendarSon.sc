@@ -1,6 +1,6 @@
 CalendarSon { // : Object is implied
-	classvar toSecsDict, dataDir, <bufQueueMax = 100;
-	var <year, firstJan, <bufQueue, <samplePaths, currentSampleBuf, <daysCSV, <sunrisesCSV, <samplesCSV,
+	classvar toSecsDict, dataDir, <bufQueueMax = 5;
+	var <year, firstJan, <bufQueue, <samplePaths, <currentBuf, prevBuf, <daysCSV, <sunrisesCSV, <samplesCSV,
 	sunBus, <daysBind, <samplesBind, <sunrisesBind, <pattern, <isFreed = false, clock;
 
 	*initClass {
@@ -48,6 +48,7 @@ CalendarSon { // : Object is implied
 				bufQueue.add(Buffer.read(Server.default, samplePaths.popFirst));
 			};
 			Server.default.sync;
+			this.setBufForEvent;
 			postln("Buffers loaded");
 		};
 	}
@@ -57,9 +58,10 @@ CalendarSon { // : Object is implied
 			^this;
 		},{
 			bufQueue.do(_.free);
-			bufQueue = nil;
 			sunBus.free;
-			sunBus = nil;
+			currentBuf.free;
+			prevBuf.free;
+			bufQueue = sunBus = currentBuf = prevBuf = nil;
 			isFreed = true;
 		});
 	}
@@ -125,22 +127,23 @@ CalendarSon { // : Object is implied
 		^[firstJan, daysBind];
 	}
 
-	manageBufQueue {
-				while {bufQueue.size < bufQueueMax && samplePaths.size > 0} {
+	manageBufQueue { |event|
+		//postln("manageBufQueue");
+		while {(bufQueue.size < bufQueueMax) && (samplePaths.size > 0)} {
 					// Load the NEXT file asynchronously so it's ready for the next beat
-				this.bufQueue.add(Buffer.read(Server.default, this.samplePaths.popFirst,
-				action:{|b| postln("Buffer loaded:" + b.path.basename)}));
-			postln("samplesPaths.size:" + this.samplePaths.size + "bufQueue.size:" + this.bufQueue.size);
+				this.bufQueue.add(Buffer.read(Server.default, this.samplePaths.popFirst));
 		};
+		//postln("samplesPaths.size:" + this.samplePaths.size + "bufQueue.size:" + this.bufQueue.size);
 	}
 
-	getBufForEvent { |event|
-		var prevBuf;
+	setBufForEvent { |event|
+		postln("setBufForEvent");
+		this.manageBufQueue(event);
 		prevBuf.free;
-		prevBuf = currentSampleBuf;
+		prevBuf = currentBuf;
 
 		// Pop the CURRENT file (which was loaded on the previous step)
-		currentSampleBuf = this.bufQueue.popFirst;
+		currentBuf = this.bufQueue.popFirst;
 
 		// Free the previous buffer safely after it finishes playing
 /*		thisThread.clock.sched(event[\dur] + 15, {
@@ -148,31 +151,35 @@ CalendarSon { // : Object is implied
 			prevBuf.free;
 			// Optional: add a check or manage a 3-slot queue to avoid freeing early
 		});*/
-		^currentSampleBuf; // Return the ready buffer to Pbind
+		^currentBuf; // Return the ready buffer to Pbind
 	}
+
+
 
 	makeSamplesBind { |filepath, firstJan|
 		var keys, samples, samplesSeq, daysSeq, secsToFirstSample, restToFirstSample, samplesBind;
 		#keys, samples = this.readDatetimes(filepath);
 		keys.postln;
 
-		postln("Datetimes size: " ++ samples.size);
+		postln("samples.size: " ++ samples.size);
 		secsToFirstSample = samples[0][6] - firstJan; //samples[0][6] indexes the raw_seconds field of the first sample row
 		restToFirstSample = [0,0,0,0,0,0,0, Rest(secsToFirstSample), 0, "None", "None", "None"]; // \dur key will map to the rest
 		postf("Samples[0] size: %. restToFirstSample size: %\n", samples[0].size, restToFirstSample.size);
 		restToFirstSample.postln;
 		//samplesSeq = Pseq([restToFirstSample] ++ samples);
 		samplesSeq = Pseq(samples);
-		samples[0].postln;
+		postln("samples[0]: " ++ samples[0]);
 
-		^samplesBind = Pmono(\sampleSon,
-			//\instrument, \sampleSon,
+		^samplesBind = Pmono(
+			\sampleSon,
 			\timeScale, Pfunc({ thisThread.clock.beatDur }),
 			\envGate, 1,
 			\amp, 1,
 			\sampleLength, 60, //Audio sample files are example 60 seconds long
 			keys, samplesSeq,
-			\buf, Pfunc(this.getBufForEvent(_))
+			\buf, Pfunc({ postln("Pfunc currentBuf: " + currentBuf); currentBuf }),
+			\finish, this.setBufForEvent(_)//,
+			//\callback, this.setBufForEvent(_)//{this.manageBufQueue(_)}
 		);
 	}
 
