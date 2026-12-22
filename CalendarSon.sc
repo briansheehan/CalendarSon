@@ -1,5 +1,5 @@
-CalendarSon { // : Object is implied
-	classvar toSecsDict, dataDir, <bufQueueMax = 5;
+CalendarSon {
+	classvar toSecsDict, dataDir, <bufQueueMax = 5, <dayPitch = 40;
 	var <year, firstJan, <bufQueue, <samplePaths, <currentBuf, prevBuf, <daysCSV, <sunrisesCSV, <samplesCSV,
 	sunBus, <daysBind, <samplesBind, <sunrisesBind, <pattern, <isFreed = false, clock;
 
@@ -32,7 +32,7 @@ CalendarSon { // : Object is implied
 			{
 				"Pattern started at %\n".postf(thisThread.clock.beats);
 			},
-			Ppar([daysBind, samplesBind, sunrisesBind], repeats:10),
+			Ppar([daysBind, samplesBind, sunrisesBind], repeats:1),
 			{
 				"Finished at %\n".postf(thisThread.clock.beats);
 				sunBus.free;
@@ -45,11 +45,11 @@ CalendarSon { // : Object is implied
 			//bufQueue = LinkedList.with(samplePaths.first);//dummy  for first rest
 			bufQueue = LinkedList.new;
 			CalendarSon.bufQueueMax.do {
-				bufQueue.add(Buffer.read(Server.default, samplePaths.popFirst));
+				bufQueue.add(Buffer.cueSoundFile(Server.default, samplePaths.popFirst));
 			};
 			Server.default.sync;
 			this.setBufForEvent;
-			postln("Buffers loaded");
+			postln("Buffers queued");
 		};
 	}
 
@@ -57,10 +57,10 @@ CalendarSon { // : Object is implied
 		if (isFreed, {
 			^this;
 		},{
-			bufQueue.do(_.free);
 			sunBus.free;
-			currentBuf.free;
-			prevBuf.free;
+			bufQueue.do({ |b| b.close; b.free});
+			if (currentBuf != nil, { currentBuf.close; currentBuf.free;});
+			//if (prevBuf != nil, { prevBuf.close; prevBuf.free;});
 			bufQueue = sunBus = currentBuf = prevBuf = nil;
 			isFreed = true;
 		});
@@ -115,12 +115,12 @@ CalendarSon { // : Object is implied
 		firstJan = days[0][6].postln;//New Year's Day in raw seconds
 		postln("Everydays size: " + days.size);
 		daysSeq = Pseq(days);
-		daysBind = Pmono(\daySon,
-			//\instrument, \daySon,
-			\in, sunBus,
+		daysBind = Pmono(
+			\daySon,
 			\timeScale, Pfunc({ thisThread.clock.beatDur }),
 			\envGate, 1, //Pseq([1], inf),
-			\amp, 0.1,
+			\amp, 0.3,
+			\freq, CalendarSon.dayPitch,
 			keys, daysSeq
 		);
 		postln("daysBind made");
@@ -131,26 +131,19 @@ CalendarSon { // : Object is implied
 		//postln("manageBufQueue");
 		while {(bufQueue.size < bufQueueMax) && (samplePaths.size > 0)} {
 					// Load the NEXT file asynchronously so it's ready for the next beat
-				this.bufQueue.add(Buffer.read(Server.default, this.samplePaths.popFirst));
+				this.bufQueue.add(Buffer.cueSoundFile(Server.default, this.samplePaths.popFirst));
 		};
 		//postln("samplesPaths.size:" + this.samplePaths.size + "bufQueue.size:" + this.bufQueue.size);
 	}
 
 	setBufForEvent { |event|
-		postln("setBufForEvent");
+		//postln("setBufForEvent");
 		this.manageBufQueue(event);
-		prevBuf.free;
+		if (prevBuf != nil, { postln("Closing: " + prevBuf); prevBuf.close; prevBuf.free;});
 		prevBuf = currentBuf;
 
-		// Pop the CURRENT file (which was loaded on the previous step)
+		// Pop the CURRENT file (which was loaded during previous event)
 		currentBuf = this.bufQueue.popFirst;
-
-		// Free the previous buffer safely after it finishes playing
-/*		thisThread.clock.sched(event[\dur] + 15, {
-			if (prevBuf != nil, { postln("Freeing buffer: " + prevBuf.path.basename)});
-			prevBuf.free;
-			// Optional: add a check or manage a 3-slot queue to avoid freeing early
-		});*/
 		^currentBuf; // Return the ready buffer to Pbind
 	}
 
@@ -166,8 +159,8 @@ CalendarSon { // : Object is implied
 		restToFirstSample = [0,0,0,0,0,0,0, Rest(secsToFirstSample), 0, "None", "None", "None"]; // \dur key will map to the rest
 		postf("Samples[0] size: %. restToFirstSample size: %\n", samples[0].size, restToFirstSample.size);
 		restToFirstSample.postln;
-		//samplesSeq = Pseq([restToFirstSample] ++ samples);
-		samplesSeq = Pseq(samples);
+		samplesSeq = Pseq([restToFirstSample] ++ samples);
+		//samplesSeq = Pseq(samples);
 		postln("samples[0]: " ++ samples[0]);
 
 		^samplesBind = Pmono(
@@ -191,13 +184,13 @@ CalendarSon { // : Object is implied
 		secsToFirstSunrise = sunrises[0][1] - firstJan;
 		restToFirstSunrise = ["None", 0, 0, 0, Rest(secsToFirstSunrise)]; // rest will map to the \dur key
 		sunrisesSeq = Pseq([restToFirstSunrise] ++ sunrises);
-		^sunrisesBind = Pmono(\sunSon,
-			//\instrument, \sunSon,
-			\addAction, \addToHead,
-			\out, sunBus,
+		^sunrisesBind = Pmono(
+			\sunSon,
 			\timeScale, Pfunc({ thisThread.clock.beatDur }),
+			\day_of_week, Pseq((0..6), repeats:inf, offset:5),
 			\envGate, 1,
-			\amp, 0.6,
+			\amp, 0.3,
+			\freq, CalendarSon.dayPitch,
 			keys, sunrisesSeq;
 		);
 	}
